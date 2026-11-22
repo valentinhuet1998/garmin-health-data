@@ -13,9 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Seven Personal-API-only data types (total tables 42 → 49)**: `DAILY_SUMMARY` (`daily_summary`), `HRV` (`hrv_summary`, with overnight readings linked to the sleep session in `hrv`), `BODY_BATTERY` (levels in `body_battery`, impacts in `body_battery_event`), `FITNESS_AGE` (`fitness_age`), `HR_ZONES` (`heart_rate_zone`), `ACTIVITY_WORKOUT` (`activity_workout`) and `NUTRITION` (`nutrition_log`).
 - **`garmin sync` command** to keep a database current: runs the `extract` pipeline for every data type the configured credentials can reach, through today inclusive, starting `--overlap-days` (default 2) before the last stored date; `--full` backfills from the oldest recorded activity.
 
+## [2.17.0] - 2026-11-17
+
+### Added
+
+- **`garmin vacuum` command** ([#102](https://github.com/diegoscarabelli/garmin-health-data/issues/102)) rebuilds the database with SQLite's `VACUUM` and reports the size before and after. Use it on databases pruned by earlier versions, after `prune --no-vacuum`, or after re-running `downsample`. It checks free disk space first (`VACUUM` needs roughly twice the size of the remaining data) and exits 1 without writing when space is short.
+
 ### Fixed
 
-- `garmin verify` now exits with code 1 when SQLite reports an integrity failure and prints every returned diagnostic. Previously it printed only the first error and exited with code 0, so scripts could treat a failed check as successful.
+- **`garmin prune` now shrinks the database file** ([#102](https://github.com/diegoscarabelli/garmin-health-data/issues/102)). SQLite keeps pages freed by `DELETE` inside the file for reuse, and nothing ran `VACUUM`, so a prune left the file size unchanged (a 36.7 MB test database stayed at 36.7 MB after pruning every `activity_ts_metric` row, and dropped to 0.6 MB after `VACUUM`). `garmin prune` and `garmin extract --prune-older-than` now vacuum after a delete, under the same lifecycle lock, and print the space reclaimed. The automatic vacuum runs only when free pages are at least 10% of the file, so a small daily rolling-window prune does not rewrite the whole file (`garmin vacuum` always runs); `--no-vacuum` on either command skips it. If disk space is short or the vacuum fails, the deleted rows stay deleted, the command still exits 0, and a warning names the `garmin vacuum` command to run later. Dry runs do not vacuum.
+
+- **`garmin verify` now fails when SQLite reports integrity errors** ([#99](https://github.com/diegoscarabelli/garmin-health-data/pull/99)). It exits with code 1 and prints every diagnostic `PRAGMA integrity_check` returns. Previously it printed only the first error and exited with code 0, so scripts could treat a failed check as successful. Contributed by @bensynapse.
+
+### Documentation
+
+- **Expanded comparison table in the README** ([#97](https://github.com/diegoscarabelli/garmin-health-data/pull/97)). More alternative tools are compared, split into SQLite-based data warehouses and file-export and GUI tools so each table stays readable, including as plain text. Contributed by @bombsimon.
 
 ## [2.16.0] - 2026-09-07
 
@@ -26,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`activity_event` table captures all FIT `event` messages** ([#88](https://github.com/diegoscarabelli/garmin-health-data/issues/88)). FIT files emit an `event` message for gear changes, rider position changes, timer start/stop, recovery heart rate, off-course alerts, and other subtypes; the parser previously handled only `record`/`split`/`lap` frames and silently dropped every `event` message. `_process_fit_file` now extracts each event frame into a new `activity_event` table: the common `event`/`event_type`/`timestamp` fields are first-class columns, while every other named field (gear teeth/indices, `rider_position`, `timer_trigger`, ...) lands in a `data_json` JSON column, so any current or future event subtype is captured without further schema changes. `event_idx` (not `timestamp`) anchors the primary key because two events can share a timestamp (e.g. a simultaneous gear change and rider-position change). Uses the same delete+insert idempotent-reprocessing pattern as the other FIT-derived tables; not populated by TCX processing, which has no event concept.
 - **`swim_length` table for per-length pool swim data** ([#90](https://github.com/diegoscarabelli/garmin-health-data/issues/90)). FIT files record a `length` message for each pool length (each wall-to-wall segment) in a pool swim: `message_index`, `length_type` (`active` swum vs `idle` rest), `swim_stroke` (freestyle, backstroke, breaststroke, drill, ...), `start_time`, `total_timer_time`, `total_elapsed_time`, `total_strokes`, `avg_speed`, `avg_swimming_cadence`, and `total_calories`. The FIT parser previously dropped these frames entirely, so pool swims kept only the activity-level rollup in `swimming_agg_metrics` (pool_length, active_lengths, avg SWOLF, ...). A new typed `swim_length` table — mirroring the existing `strength_set` precedent rather than the generic EAV lap/split tables, since `length` carries categorical fields (`length_type`, `swim_stroke`) and a datetime (`start_time`) that an EAV FLOAT `value` column can't hold — now captures every length, active and idle, enabling per-length SWOLF, pace, and rest-interval analysis that the aggregate rollup doesn't preserve. Populated in `_process_fit_file` alongside laps and splits, with the same delete+insert idempotent-reprocessing semantics; TCX has no length concept, so TCX-sourced activities store no rows.
 - **`activity_hrv` table** ([#89](https://github.com/diegoscarabelli/garmin-health-data/issues/89)). Captures raw beat-to-beat R-R interval data (heart rate variability) from the `hrv` message stream in activity FIT files, previously ignored by the parser. Each `hrv` message carries a `time` field: a tuple of up to 5 R-R intervals in seconds, right-padded with nulls. `_process_fit_file` flattens all `hrv` frames for an activity (dropping null padding, preserving recorded order) into one row per activity: `rr_json` (a JSON array, mirroring the `activity_path` precedent) plus a denormalized `interval_count`. Populated via the same delete+insert pattern as the other FIT-derived activity tables, so reprocessing is idempotent; activities without a compatible heart rate source get no row. Stored as text JSON rather than JSONB for portability, consistent with `activity_path`. Distinct from the existing `hrv` table, which holds Garmin's overnight 5-minute sleep HRV summary (milliseconds, keyed by `sleep_id`) — a different signal from a different source with no content overlap. Deliberately kept out of `activity_ts_metric` and therefore untouched by `garmin downsample`/`garmin prune`: averaging R-R intervals into time buckets would collapse them to mean inter-beat time and destroy the successive-beat differences that are the HRV signal. TCX files carry no HRV message stream, so this table is FIT-only.
+
+## [2.15.0] - 2026-09-02
+
+### Added
+
+- **Manual browser-ticket login as a fallback when Cloudflare blocks the automated login** ([#81](https://github.com/diegoscarabelli/garmin-health-data/issues/81)). Garmin's Cloudflare protection can reject the automated email and password login outright. The new flow logs in with a CAS service ticket taken from your own signed-in browser session, which passes Cloudflare because it is a real login. `garmin auth --manual` prints a URL to open and a one-line browser-console snippet that copies the ticket, then prompts you to paste it. `garmin auth --ticket ST-...` exchanges a ticket non-interactively (the raw ticket or the full redirect URL that carries it), for scripting. A plain `garmin auth` now offers the manual flow when the automated login fails: a confirm prompt in an interactive terminal, or a hint to re-run with `--manual` otherwise. Tokens obtained this way refresh automatically for about 30 days, like a normal login. No new dependencies.
 
 ## [2.14.1] - 2026-08-16
 
@@ -472,7 +490,11 @@ All data can be re-downloaded from Garmin Connect. This is the cleanest upgrade 
 - Flexible authentication with OAuth tokens.
 - Comprehensive documentation and examples.
 
-[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.14.0...HEAD
+[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.0...HEAD
+[2.17.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.16.0...v2.17.0
+[2.16.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.15.0...v2.16.0
+[2.15.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.14.1...v2.15.0
+[2.14.1]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.13.0...v2.14.0
 [2.13.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.11.2...v2.12.0
