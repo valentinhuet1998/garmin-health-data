@@ -35,15 +35,27 @@ Verify the Python/SQLite versions:
 python3 -c "import sys, sqlite3; print(sys.version.split()[0], sqlite3.sqlite_version)"
 ```
 
-If SQLite is below 3.35.0, install a newer Python via [pyenv](https://github.com/pyenv/pyenv), [conda](https://docs.conda.io/), or [python.org](https://www.python.org/downloads/) — they all bundle a recent SQLite.
+If SQLite is below 3.35.0, install with `uv tool install --managed-python garmin-health-data` (see [Installation](#installation)): uv's own Python builds bundle a recent SQLite. The [python.org](https://www.python.org/downloads/) installers (macOS, Windows) and [conda](https://docs.conda.io/) Pythons also bundle one.
 
 ## Quick Start
 
 ### Installation
 
+Install with [uv](https://docs.astral.sh/uv/), which puts the `garmin` command on your PATH in its own isolated environment and downloads Python 3.10+ if needed:
+
 ```bash
-pip install garmin-health-data
+# Install uv (macOS/Linux)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+# Install uv (Windows PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+uv tool install garmin-health-data
+
+# Upgrade to the latest release
+uv tool upgrade garmin-health-data
 ```
+
+To run a command without installing, use `uvx --from garmin-health-data garmin <command>`. `pip install garmin-health-data` and `pipx install garmin-health-data` also work.
 
 ### First-Time Setup
 
@@ -652,7 +664,7 @@ The command is **idempotent** (a database that already has `parent_activity_id` 
 | **ACTIVITIES_LIST** | Detailed activity summaries | Per activity |
 | **EXERCISE_SETS** | Per-set strength training data: reps, weight, ML-classified exercise name | Per activity |
 | **PERSONAL_RECORDS** | All-time bests across sports | As achieved |
-| **RACE_PREDICTIONS** | Predicted race times | Periodic updates |
+| **RACE_PREDICTIONS** | Predicted 5K, 10K, half marathon, and marathon times | Daily |
 | **USER_PROFILE** | Demographics, fitness metrics | Periodic updates |
 | **DAILY_SUMMARY** | Personal API. Steps, distance, floors, calories, active/sedentary time, intensity minutes, resting/min/max HR, stress breakdown, body battery (at wake, high, low, charged, drained, feedback), SpO2, respiration | Daily |
 | **HRV** | Personal API. Nightly HRV status (last-night and weekly averages, baseline range, status) and overnight readings linked to the sleep session | Daily (readings ~5-min) |
@@ -786,7 +798,7 @@ running_tolerance (daily biomechanical running load and tolerated ceiling)
 
 ```
 personal_record (personal bests)
-race_predictions (predicted race times)
+race_predictions (daily predicted race times)
 ```
 
 *Foreign keys: all tables → `user.user_id`. Note: `personal_record.activity_id` column exists but has no FK constraint (allows processing PRs before the linked activity is extracted).*
@@ -964,7 +976,7 @@ split below; garmin-health-data anchors both for reference.
 - **Updatable data** (activities, user profile, training status): uses `ON CONFLICT UPDATE` to refresh data when reprocessing.
 - **Immutable time-series** (heart rate, sleep movement, stress): uses `ON CONFLICT DO NOTHING` to prevent duplicates.
 - **FIT activity metrics** (time-series, laps, splits, swim lengths, events, HRV): uses delete+insert for idempotent reprocessing. The `ts_data_available` flag tracks time-series data availability.
-- **Latest flags**: manages `latest=True` flags for `user_profile`, `personal_record`, `race_predictions` to track most recent values.
+- **Latest flags**: manages `latest=True` flags for `user_profile`, `personal_record`, `race_predictions` to track most recent values. For `race_predictions`, the flag marks the row with the most recent date, so backfilling an older range leaves it in place.
 - **Referential integrity**: explicit foreign key relationships with cascade deletes.
 - **Fully idempotent**: safe to reprocess the same date range multiple times without creating duplicate data.
 
